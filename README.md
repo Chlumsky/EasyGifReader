@@ -9,7 +9,7 @@ EasyGifReader is a single-class C++ library that aims to simplify reading an ani
 - Resolving **transparency**.
 - Parsing **loop count** information from extension blocks.
 
-Some of the data in a GIF file is ambiguous or interpreted inconsistently across software. In these cases, the library replicates the behavior of Google **Chrome**, which can be considered as the industry standard due to its status as the largest web browser. If you find a GIF file that behaves differently in Chrome, please report it as a bug.
+Some of the data in a GIF file is ambiguous or interpreted inconsistently across software. In these cases, as long as the file is valid, the library replicates the behavior of Google **Chrome**, which can be considered the industry standard due to its status as the largest web browser. If you find a valid GIF file that behaves differently in Chrome, please report it as a bug.
 
 ## Installation
 
@@ -36,4 +36,6 @@ try {
 }
 ```
 
-To clarify, `framePixels` is an array of `width*height` 32-bit pixels in the RGBA byte order. Due to limitations of the GIF format, the alpha component will always be either `0xFF` or `0x00`.
+To clarify, `framePixels` is an array of `width*height` pixels, each consisting of 4 components (bytes) in the RGBA order. Due to limitations of the GIF format, the alpha component will always be either `0xFF` or `0x00`.
+
+Iterating from `begin()` to `end()` goes through each frame once. To play the animation as many times as specified by the file, iterate until `loopEnd()` instead (which is never reached if it repeats infinitely). The number of times is returned by `repeatCount()` and includes the first playthrough, so it is 1 for a file that does not loop, and 0 if the animation repeats infinitely.

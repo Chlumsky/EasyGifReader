@@ -1,9 +1,14 @@
 
-#if defined(_WIN32) && !defined(EASY_GIF_DECODER_NO_UTF8_FILENAME_SUPPORT)
+#if defined(_WIN32) && !defined(EASY_GIF_READER_NO_UTF8_FILENAME_SUPPORT)
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
-#include <cstdlib>
+#endif
 #include <io.h>
 #include <fcntl.h>
 #include <Windows.h>
@@ -50,7 +55,7 @@ struct EasyGifReader::FrameBounds {
     int height() const;
 };
 
-#if defined(_WIN32) && !defined(EASY_GIF_DECODER_NO_UTF8_FILENAME_SUPPORT)
+#if defined(_WIN32) && !defined(EASY_GIF_READER_NO_UTF8_FILENAME_SUPPORT)
 static int openFileHandleUTF8Win(const char *utf8Filename, int oFlag, int pMode) {
     int utf8FilenameLen = (int) strlen(utf8Filename);
     int wideFilenameCapacity = utf8FilenameLen+1;
@@ -61,7 +66,7 @@ static int openFileHandleUTF8Win(const char *utf8Filename, int oFlag, int pMode)
         throw EasyGifReader::Error::OUT_OF_MEMORY;
     }
     int wideFilenameLen = MultiByteToWideChar(CP_UTF8, 0, utf8Filename, utf8FilenameLen, wideFilename, wideFilenameCapacity);
-    if (wideFilenameLen < 0 || wideFilenameLen >= wideFilenameCapacity) {
+    if (wideFilenameLen <= 0 || wideFilenameLen >= wideFilenameCapacity) {
         delete[] wideFilename;
         throw EasyGifReader::Error::INVALID_FILENAME;
     }
@@ -105,12 +110,12 @@ EasyGifReader::Error EasyGifReader::Internal::translateErrorCode(int error) {
 
 EasyGifReader::FrameBounds EasyGifReader::Internal::frameBounds(GifFileType *gif, int imageIndex) {
     const GifImageDesc &imageDesc = gif->SavedImages[imageIndex].ImageDesc;
-    return FrameBounds {
-        std::max(imageDesc.Left, 0),
-        std::max(imageDesc.Top, 0),
-        std::min(imageDesc.Left+imageDesc.Width, gif->SWidth),
-        std::min(imageDesc.Top+imageDesc.Height, gif->SHeight)
-    };
+    FrameBounds bounds;
+    bounds.x0 = std::min(std::max(imageDesc.Left, 0), gif->SWidth);
+    bounds.y0 = std::min(std::max(imageDesc.Top, 0), gif->SHeight);
+    bounds.x1 = std::max(std::min(imageDesc.Left+imageDesc.Width, gif->SWidth), bounds.x0);
+    bounds.y1 = std::max(std::min(imageDesc.Top+imageDesc.Height, gif->SHeight), bounds.y0);
+    return bounds;
 }
 
 void EasyGifReader::Internal::clearRows(PixelComponent *dst, int width, int height, size_t dstStride) {
@@ -293,15 +298,17 @@ void EasyGifReader::Frame::nextFrame() {
     }
     for (int y = frameBounds.y0; y < frameBounds.y1; ++y) {
         PixelComponent *dst = row(y)+pxSize*frameBounds.x0;
-        const GifByteType *src = raster+(imageDesc.Width*(y-imageDesc.Top)+(frameBounds.x0-imageDesc.Left));
+        const GifByteType *src = raster+((size_t) imageDesc.Width*(y-imageDesc.Top)+(frameBounds.x0-imageDesc.Left));
         for (int x = frameBounds.x0; x < frameBounds.x1; ++x) {
             int i = int(*src++);
-            i *= (unsigned) i < (unsigned) colorMap->ColorCount;
-            GifColorType c = colorMap->Colors[i];
             if (i != gcb.TransparentColor) {
-                dst[0] = c.Red;
-                dst[1] = c.Green;
-                dst[2] = c.Blue;
+                if (i < colorMap->ColorCount) {
+                    const GifColorType &c = colorMap->Colors[i];
+                    dst[0] = c.Red;
+                    dst[1] = c.Green;
+                    dst[2] = c.Blue;
+                } else // Index outside the color map is displayed as black by Chrome
+                    dst[0] = dst[1] = dst[2] = PixelComponent(0);
                 dst[3] = PixelComponent(0xff);
             }
             dst += pxSize;
@@ -310,7 +317,7 @@ void EasyGifReader::Frame::nextFrame() {
 }
 
 EasyGifReader::PixelComponent *EasyGifReader::Frame::row(int y) {
-#ifdef EASY_GIF_DECODER_BOTTOM_TO_TOP_ROWS
+#ifdef EASY_GIF_READER_BOTTOM_TO_TOP_ROWS
     return pixelBuffer+pxSize*w*(h-y-1);
 #else
     return pixelBuffer+pxSize*w*y;
@@ -318,16 +325,16 @@ EasyGifReader::PixelComponent *EasyGifReader::Frame::row(int y) {
 }
 
 EasyGifReader::PixelComponent *EasyGifReader::Frame::corner(const FrameBounds &bounds) {
-#ifdef EASY_GIF_DECODER_BOTTOM_TO_TOP_ROWS
-    return pixelBuffer+pxSize*(w*(h-bounds.y1)+bounds.x0);
+#ifdef EASY_GIF_READER_BOTTOM_TO_TOP_ROWS
+    return pixelBuffer+pxSize*((size_t) w*(h-bounds.y1)+bounds.x0);
 #else
-    return pixelBuffer+pxSize*(w*bounds.y0+bounds.x0);
+    return pixelBuffer+pxSize*((size_t) w*bounds.y0+bounds.x0);
 #endif
 }
 
-EasyGifReader::FrameIterator::FrameIterator(const EasyGifReader *decoder, Position position) {
-    if (decoder) {
-        if (!((parentData = decoder->data) && parentData->gif))
+EasyGifReader::FrameIterator::FrameIterator(const EasyGifReader *reader, Position position) {
+    if (reader) {
+        if (!((parentData = reader->data) && parentData->gif))
             throw Error::INVALID_OPERATION;
         w = parentData->gif->SWidth;
         h = parentData->gif->SHeight;
@@ -380,8 +387,8 @@ void EasyGifReader::FrameIterator::rewind() {
 
 EasyGifReader EasyGifReader::openFile(const char *filename) {
     int error = D_GIF_SUCCEEDED;
-#if defined(_WIN32) && !defined(EASY_GIF_DECODER_NO_UTF8_FILENAME_SUPPORT)
-    if (GifFileType *gif = DGifOpenFileHandle(openFileHandleUTF8Win(filename, O_RDONLY, 0), &error)) {
+#if defined(_WIN32) && !defined(EASY_GIF_READER_NO_UTF8_FILENAME_SUPPORT)
+    if (GifFileType *gif = DGifOpenFileHandle(openFileHandleUTF8Win(filename, O_RDONLY|O_BINARY, 0), &error)) {
 #else
     if (GifFileType *gif = DGifOpenFileName(filename, &error)) {
 #endif
@@ -401,9 +408,11 @@ EasyGifReader EasyGifReader::openFile(const char *filename) {
 int EasyGifReader::Internal::memoryRead(GifFileType *gif, GifByteType *outData, int size) {
     Internal *data = reinterpret_cast<Internal *>(gif->UserData);
     size_t realSize = data->remainingSize < (size_t) size ? data->remainingSize : (size_t) size;
-    memcpy(outData, data->dataPtr, realSize);
-    data->remainingSize -= realSize;
-    data->dataPtr = reinterpret_cast<const GifByteType *>(data->dataPtr)+realSize;
+    if (realSize) {
+        memcpy(outData, data->dataPtr, realSize);
+        data->remainingSize -= realSize;
+        data->dataPtr = reinterpret_cast<const GifByteType *>(data->dataPtr)+realSize;
+    }
     return (int) realSize;
 }
 
@@ -483,6 +492,9 @@ GraphicsControlBlock EasyGifReader::Internal::readGCBExtension(const ExtensionBl
         if (extensionBlock->Function == GRAPHICS_EXT_FUNC_CODE && DGifExtensionToGCB(extensionBlock->ByteCount, extensionBlock->Bytes, &gcb) == GIF_OK)
             break;
     }
+    // Reserved disposal mode 4 is interpreted the same way as DISPOSE_PREVIOUS by Chrome because of some old files and documentations using it that way
+    if (gcb.DisposalMode == 4)
+        gcb.DisposalMode = DISPOSE_PREVIOUS;
     return gcb;
 }
 
@@ -495,9 +507,15 @@ EasyGifReader::EasyGifReader(Internal *data) : data(data) {
         delete data;
         throw error;
     }
-    data->loopCount = 1;
-    if (!Internal::readLoopExtension(data->loopCount, data->gif->ExtensionBlocks, data->gif->ExtensionBlockCount) && data->gif->ImageCount > 0)
-        Internal::readLoopExtension(data->loopCount, data->gif->SavedImages[0].ExtensionBlocks, data->gif->SavedImages[0].ExtensionBlockCount);
+    int loopExtensionValue = 0;
+    if (
+        Internal::readLoopExtension(loopExtensionValue, data->gif->ExtensionBlocks, data->gif->ExtensionBlockCount) ||
+        (data->gif->ImageCount > 0 && Internal::readLoopExtension(loopExtensionValue, data->gif->SavedImages[0].ExtensionBlocks, data->gif->SavedImages[0].ExtensionBlockCount))
+    ) {
+        // The value in the loop extension is the number of repetitions after the first playthrough (0 = infinite)
+        data->loopCount = loopExtensionValue ? loopExtensionValue+1 : 0;
+    } else
+        data->loopCount = 1;
     size_t frameArea = (size_t) data->gif->SWidth*(size_t) data->gif->SHeight;
     size_t prevFrameArea = 0;
     for (int i = 0; i < data->gif->ImageCount-1; ++i) {

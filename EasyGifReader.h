@@ -5,7 +5,7 @@
 
 //\\//\\//\\//\\//\\//\\//\\//\\//\\//\\//\\//\\//\\//\\//\\//
 //
-//  EASY GIF READER v1.1 by Viktor Chlumsky (c) 2021 - 2024
+//  EASY GIF READER v1.1 by Viktor Chlumsky (c) 2021 - 2026
 //  -------------------------------------------------------
 //
 //  This is a single-class C++ library that aims to simplify reading an animated GIF file.
@@ -86,7 +86,7 @@ public:
             END,
             LOOP_END
         };
-        explicit FrameIterator(const EasyGifReader *decoder = nullptr, Position position = BEGIN);
+        explicit FrameIterator(const EasyGifReader *reader = nullptr, Position position = BEGIN);
         FrameIterator &operator++();
         void operator++(int);
         bool operator==(const FrameIterator &other) const;
