@@ -73,6 +73,7 @@ public:
         void nextFrame();
     private:
         PixelComponent *pixelBuffer;
+        std::size_t pixelBufferSize;
         int disposal;
         int delay;
         PixelComponent *row(int y);

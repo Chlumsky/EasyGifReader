@@ -20,6 +20,10 @@
 #include <algorithm>
 #include <gif_lib.h>
 
+#if !defined(GIFLIB_MAJOR) || GIFLIB_MAJOR < 5 || (GIFLIB_MAJOR == 5 && GIFLIB_MINOR < 1)
+#error EasyGifReader requires giflib 5.1 or newer
+#endif
+
 using std::size_t;
 
 static const size_t pxSize = 4;
@@ -41,6 +45,7 @@ struct EasyGifReader::Internal {
 
     static Error translateErrorCode(int error);
     static FrameBounds frameBounds(GifFileType *gif, int imageIndex);
+    static PixelComponent *allocatePixelBuffer(size_t size);
     static void clearRows(PixelComponent *dst, int width, int height, size_t dstStride);
     static void copyRows(PixelComponent *dst, const PixelComponent *src, int width, int height, size_t dstStride, size_t srcStride);
     static int memoryRead(GifFileType *gif, GifByteType *outData, int size);
@@ -57,7 +62,7 @@ struct EasyGifReader::FrameBounds {
 
 #if defined(_WIN32) && !defined(EASY_GIF_READER_NO_UTF8_FILENAME_SUPPORT)
 static int openFileHandleUTF8Win(const char *utf8Filename, int oFlag, int pMode) {
-    int utf8FilenameLen = (int) strlen(utf8Filename);
+    int utf8FilenameLen = (int) std::strlen(utf8Filename);
     int wideFilenameCapacity = utf8FilenameLen+1;
     LPWSTR wideFilename = nullptr;
     try {
@@ -118,16 +123,24 @@ EasyGifReader::FrameBounds EasyGifReader::Internal::frameBounds(GifFileType *gif
     return bounds;
 }
 
+EasyGifReader::PixelComponent *EasyGifReader::Internal::allocatePixelBuffer(size_t size) {
+    try {
+        return new PixelComponent[size];
+    } catch (...) {
+        throw Error::OUT_OF_MEMORY;
+    }
+}
+
 void EasyGifReader::Internal::clearRows(PixelComponent *dst, int width, int height, size_t dstStride) {
     for (int y = 0; y < height; ++y) {
-        memset(dst, 0, pxSize*width);
+        std::memset(dst, 0, pxSize*width);
         dst += dstStride;
     }
 }
 
 void EasyGifReader::Internal::copyRows(PixelComponent *dst, const PixelComponent *src, int width, int height, size_t dstStride, size_t srcStride) {
     for (int y = 0; y < height; ++y) {
-        memcpy(dst, src, pxSize*width);
+        std::memcpy(dst, src, pxSize*width);
         dst += dstStride;
         src += srcStride;
     }
@@ -183,17 +196,19 @@ bool EasyGifReader::FrameDuration::operator>=(FrameDuration other) const {
     return centiseconds >= other.centiseconds;
 }
 
-EasyGifReader::Frame::Frame() : parentData(nullptr), index(-1), w(0), h(0), pixelBuffer(nullptr), disposal(DISPOSAL_UNSPECIFIED), delay(0) { }
+EasyGifReader::Frame::Frame() : parentData(nullptr), index(-1), w(0), h(0), pixelBuffer(nullptr), pixelBufferSize(0), disposal(DISPOSAL_UNSPECIFIED), delay(0) { }
 
-EasyGifReader::Frame::Frame(const Frame &orig) : parentData(orig.parentData), index(orig.index), w(orig.w), h(orig.h), pixelBuffer(nullptr), disposal(orig.disposal), delay(orig.delay) {
+EasyGifReader::Frame::Frame(const Frame &orig) : parentData(orig.parentData), index(orig.index), w(orig.w), h(orig.h), pixelBuffer(nullptr), pixelBufferSize(0), disposal(orig.disposal), delay(orig.delay) {
     if (orig.pixelBuffer) {
-        pixelBuffer = new PixelComponent[parentData->pixelBufferSize];
-        memcpy(pixelBuffer, orig.pixelBuffer, parentData->pixelBufferSize);
+        pixelBuffer = Internal::allocatePixelBuffer(orig.pixelBufferSize);
+        std::memcpy(pixelBuffer, orig.pixelBuffer, orig.pixelBufferSize);
+        pixelBufferSize = orig.pixelBufferSize;
     }
 }
 
-EasyGifReader::Frame::Frame(Frame &&orig) : parentData(orig.parentData), index(orig.index), w(orig.w), h(orig.h), pixelBuffer(orig.pixelBuffer), disposal(orig.disposal), delay(orig.delay) {
+EasyGifReader::Frame::Frame(Frame &&orig) : parentData(orig.parentData), index(orig.index), w(orig.w), h(orig.h), pixelBuffer(orig.pixelBuffer), pixelBufferSize(orig.pixelBufferSize), disposal(orig.disposal), delay(orig.delay) {
     orig.pixelBuffer = nullptr;
+    orig.pixelBufferSize = 0;
 }
 
 EasyGifReader::Frame::~Frame() {
@@ -202,21 +217,20 @@ EasyGifReader::Frame::~Frame() {
 
 EasyGifReader::Frame &EasyGifReader::Frame::operator=(const Frame &orig) {
     if (this != &orig) {
-        bool keepPixelBuffer = pixelBuffer && orig.pixelBuffer && parentData->pixelBufferSize == orig.parentData->pixelBufferSize;
-        if (!keepPixelBuffer) {
-            delete[] pixelBuffer;
-            pixelBuffer = nullptr;
+        PixelComponent *newPixelBuffer = nullptr;
+        if (orig.pixelBuffer) {
+            newPixelBuffer = pixelBuffer && pixelBufferSize == orig.pixelBufferSize ? pixelBuffer : Internal::allocatePixelBuffer(orig.pixelBufferSize);
+            std::memcpy(newPixelBuffer, orig.pixelBuffer, orig.pixelBufferSize);
         }
+        if (pixelBuffer != newPixelBuffer)
+            delete[] pixelBuffer;
+        pixelBuffer = newPixelBuffer;
+        pixelBufferSize = orig.pixelBufferSize;
         parentData = orig.parentData;
         index = orig.index;
         w = orig.w, h = orig.h;
         disposal = orig.disposal;
         delay = orig.delay;
-        if (orig.pixelBuffer) {
-            if (!keepPixelBuffer)
-                pixelBuffer = new PixelComponent[parentData->pixelBufferSize];
-            memcpy(pixelBuffer, orig.pixelBuffer, parentData->pixelBufferSize);
-        }
     }
     return *this;
 }
@@ -230,7 +244,9 @@ EasyGifReader::Frame &EasyGifReader::Frame::operator=(Frame &&orig) {
         disposal = orig.disposal;
         delay = orig.delay;
         pixelBuffer = orig.pixelBuffer;
+        pixelBufferSize = orig.pixelBufferSize;
         orig.pixelBuffer = nullptr;
+        orig.pixelBufferSize = 0;
     }
     return *this;
 }
@@ -263,9 +279,10 @@ void EasyGifReader::Frame::nextFrame() {
         return;
     int imageIndex = index%parentData->gif->ImageCount;
     if (!pixelBuffer) {
-        if (!imageIndex)
-            pixelBuffer = new PixelComponent[parentData->pixelBufferSize];
-        else
+        if (!imageIndex) {
+            pixelBuffer = Internal::allocatePixelBuffer(parentData->pixelBufferSize);
+            pixelBufferSize = parentData->pixelBufferSize;
+        } else
             throw Error::INVALID_OPERATION;
     }
     GraphicsControlBlock gcb = Internal::readGCBExtension(parentData->gif->SavedImages[imageIndex].ExtensionBlocks, parentData->gif->SavedImages[imageIndex].ExtensionBlockCount);
@@ -280,7 +297,7 @@ void EasyGifReader::Frame::nextFrame() {
     FrameBounds frameBounds = Internal::frameBounds(parentData->gif, imageIndex);
     if (gcb.TransparentColor >= 0 || frameBounds.x0 > 0 || frameBounds.x1 < w || frameBounds.y0 > 0 || frameBounds.y1 < h || gcb.DisposalMode == DISPOSE_PREVIOUS) {
         if (!imageIndex)
-            memset(pixelBuffer, 0, pxSize*w*h);
+            std::memset(pixelBuffer, 0, pxSize*w*h);
         else if (disposal == DISPOSE_BACKGROUND || disposal == DISPOSE_PREVIOUS) {
             FrameBounds prevBounds = Internal::frameBounds(parentData->gif, imageIndex-1);
             if (disposal == DISPOSE_PREVIOUS)
@@ -409,7 +426,7 @@ int EasyGifReader::Internal::memoryRead(GifFileType *gif, GifByteType *outData, 
     Internal *data = reinterpret_cast<Internal *>(gif->UserData);
     size_t realSize = data->remainingSize < (size_t) size ? data->remainingSize : (size_t) size;
     if (realSize) {
-        memcpy(outData, data->dataPtr, realSize);
+        std::memcpy(outData, data->dataPtr, realSize);
         data->remainingSize -= realSize;
         data->dataPtr = reinterpret_cast<const GifByteType *>(data->dataPtr)+realSize;
     }
@@ -470,7 +487,7 @@ bool EasyGifReader::Internal::readLoopExtension(int &loopCount, const ExtensionB
         if (
             extensionBlocks[0].Function == 0xff &&
             extensionBlocks[0].ByteCount == 11 &&
-            (!memcmp(extensionBlocks[0].Bytes, "NETSCAPE2.0", 11) || !memcmp(extensionBlocks[0].Bytes, "ANIMEXTS1.0", 11)) &&
+            (!std::memcmp(extensionBlocks[0].Bytes, "NETSCAPE2.0", 11) || !std::memcmp(extensionBlocks[0].Bytes, "ANIMEXTS1.0", 11)) &&
             extensionBlocks[1].Function == 0x00 &&
             extensionBlocks[1].ByteCount == 3 &&
             extensionBlocks[1].Bytes[0] == 0x01
@@ -518,7 +535,7 @@ EasyGifReader::EasyGifReader(Internal *data) : data(data) {
         data->loopCount = 1;
     size_t frameArea = (size_t) data->gif->SWidth*(size_t) data->gif->SHeight;
     size_t prevFrameArea = 0;
-    for (int i = 0; i < data->gif->ImageCount-1; ++i) {
+    for (int i = 1; i < data->gif->ImageCount-1; ++i) {
         GraphicsControlBlock gcb = Internal::readGCBExtension(data->gif->SavedImages[i].ExtensionBlocks, data->gif->SavedImages[i].ExtensionBlockCount);
         if (gcb.DisposalMode == DISPOSE_PREVIOUS) {
             size_t area = (size_t) data->gif->SavedImages[i].ImageDesc.Width*(size_t) data->gif->SavedImages[i].ImageDesc.Height;

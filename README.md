@@ -13,7 +13,7 @@ Some of the data in a GIF file is ambiguous or interpreted inconsistently across
 
 ## Installation
 
-To use this library in your project, first make sure that **giflib** is available in the include path and is being linked. Then, simply add the files `EasyGifReader.h` and `EasyGifReader.cpp` to your C++ project.
+To use this library in your project, first make sure that **giflib** 5 is available in the include path and is being linked. Then, simply add the files `EasyGifReader.h` and `EasyGifReader.cpp` to your C++ project.
 
 ## Usage
 
