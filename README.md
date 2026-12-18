@@ -1,7 +1,7 @@
 
 # EasyGifReader
 
-EasyGifReader is a single-class C++ library that aims to simplify reading an animated GIF file. It is built on top of and **depends on giflib**. While giflib does decode the binary format of the GIF file and converts it to structured data, there is still a lot left to do to make sense of this data before the animation can be presented, such as:
+EasyGifReader is a single-header C++ library that aims to simplify reading an animated GIF file. It is built on top of and **depends on giflib**. While giflib does decode the binary format of the GIF file and converts it to structured data, there is still a lot left to do to make sense of this data before the animation can be presented, such as:
 
 - Dealing with **indexed color** bitmaps and color maps.
 - Compositing **partial frames** - ones that do not cover the entire area of the GIF.
@@ -13,7 +13,7 @@ Some of the data in a GIF file is ambiguous or interpreted inconsistently across
 
 ## Installation
 
-To use this library in your project, first make sure that **giflib** 5 is available in the include path and is being linked. Then, simply add the files `EasyGifReader.h` and `EasyGifReader.cpp` to your C++ project.
+To use this single-header library in your project, first make sure that **giflib** 5 is available in the include path and is being linked. Then, add `EasyGifReader.h` to your include path, and in exactly one of your source files, define `EASY_GIF_READER_IMPLEMENTATION` before including it, to compile it.
 
 ## Usage
 
